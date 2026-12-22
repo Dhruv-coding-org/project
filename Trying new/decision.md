@@ -14,6 +14,7 @@ The `Trying new` folder serves as the central innovation workspace and experimen
 | **`exam-assistant/`** | Node.js, Express, Ollama/Gemini, Vanilla JS | Academic exam intelligence platform ("ExamLens") matching syllabi to historical PYQs with examiner marking rubrics. | [exam-assistant/decision.md](./exam-assistant/decision.md) |
 | **`socialflow/`** | Next.js 14, React, Google APIs, Meta Graph API | Cross-platform social media auto-publishing and scheduling engine for YouTube and Instagram with OAuth flows. | [socialflow/decision.md](./socialflow/decision.md) |
 | **`syncstream/`** | Electron, React, Socket.IO, WebRTC, Node.js | Desktop & Web watch-party app providing synchronized video playback, live chat, audio calls, and custom streaming sources. | [syncstream/decision.md](./syncstream/decision.md) |
+| **`tts-model/`** | Python, FastAPI, Kokoro-82M ONNX, Vanilla JS | Local neural text-to-speech studio with 54 multi-language voices, speaker embedding blending, speed control, and WAV export. | [tts-model/decision.md](./tts-model/decision.md) |
 | **`would_you_rather_generator/`** | Python, MoviePy, Edge-TTS, Pillow | Automated short-form video generator creating "Would You Rather" viral videos with neural voiceover and sound effects. | [would_you_rather_generator/decision.md](./would_you_rather_generator/decision.md) |
 
 ---

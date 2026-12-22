@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kokoro Voice Studio — Local Neural Text-to-Speech</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Lora:ital,wght@0,500;0,600;1,400&family=Plus+Jakarta+Sans:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="page-shell">
+    <header class="site-header">
+      <div class="header-title-group">
+        <span class="eyebrow">LOCAL NEURAL SYNTHESIS</span>
+        <h1>Kokoro Voice Studio</h1>
+      </div>
+      <div class="status-pill" id="engine-status" aria-live="polite">
+        <span class="status-dot" id="status-dot"></span>
+        <span id="status-text">Connecting to engine...</span>
+      </div>
+    </header>
+
+    <main class="studio-grid">
+      <!-- Left Primary Column: Script & Audio Output -->
+      <section class="composer-column" aria-label="Script and Audio Output">
+        <div class="surface-card composer-card">
+          <div class="card-header">
+            <label for="script-input" class="section-label">Script</label>
+            <div class="preset-row" role="group" aria-label="Sample scripts">
+              <button type="button" class="preset-btn" data-preset="editorial">Editorial</button>
+              <button type="button" class="preset-btn" data-preset="technical">Technical</button>
+              <button type="button" class="preset-btn" data-preset="dialogue">Narration</button>
+            </div>
+          </div>
+
+          <textarea
+            id="script-input"
+            class="script-textarea"
+            rows="8"
+            maxlength="5000"
+            placeholder="Enter or paste text to synthesize into natural speech..."
+          ></textarea>
+
+          <div class="composer-footer">
+            <div class="char-meta">
+              <span id="char-count" class="mono">0 / 5000</span>
+              <button type="button" id="clear-btn" class="text-btn">Clear</button>
+            </div>
+
+            <button type="button" id="synthesize-btn" class="primary-btn">
+              <svg class="btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M4 10v0M7.5 6.5v7M11 4v12M14.5 7.5v5M18 10v0" stroke-linecap="round" />
+              </svg>
+              <span id="synthesize-label">Synthesize Speech</span>
+            </button>
+          </div>
+
+          <div id="error-banner" class="error-banner" role="alert" hidden></div>
+        </div>
+
+        <!-- Output Player Card -->
+        <div class="surface-card player-card" id="player-card">
+          <div class="card-header">
+            <span class="section-label">Audio Output</span>
+            <div class="metrics-strip" id="metrics-strip" hidden>
+              <span class="metric-chip mono" id="metric-duration">0.00s</span>
+              <span class="metric-chip mono" id="metric-rtf">RTF 0.00</span>
+              <span class="metric-chip mono" id="metric-rate">24 kHz</span>
+            </div>
+          </div>
+
+          <div id="player-empty" class="player-empty">
+            <p>Synthesized audio will appear here for playback and WAV export.</p>
+          </div>
+
+          <div id="player-active" class="player-active" hidden>
+            <canvas id="waveform-canvas" class="waveform-canvas" height="72" aria-label="Audio waveform"></canvas>
+            <div class="player-controls">
+              <audio id="audio-element" controls preload="auto"></audio>
+              <a id="download-link" class="secondary-btn" download="kokoro-speech.wav">
+                <svg class="btn-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M10 3v10m0 0l-3.5-3.5M10 13l3.5-3.5M4 16.5h12" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Download WAV</span>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recent Session Takes -->
+        <div class="surface-card takes-card" id="takes-card" hidden>
+          <div class="card-header">
+            <span class="section-label">Session Takes</span>
+            <span class="mono muted-text" id="takes-count">0 takes</span>
+          </div>
+          <ul id="takes-list" class="takes-list"></ul>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Acoustic & Voice Controls -->
+      <aside class="controls-column" aria-label="Voice and Acoustic Controls">
+        <div class="surface-card controls-card">
+          <h2 class="sidebar-title">Voice &amp; Acoustics</h2>
+
+          <div class="control-group">
+            <label for="language-filter" class="field-label">Language</label>
+            <select id="language-filter" class="select-input">
+              <option value="all">All Languages</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <label for="voice-select" class="field-label">Primary Voice</label>
+            <select id="voice-select" class="select-input"></select>
+            <p class="field-hint mono" id="voice-meta"></p>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="control-group">
+            <div class="label-row">
+              <label for="speed-slider" class="field-label">Speaking Speed</label>
+              <span class="mono value-badge" id="speed-value">1.00x</span>
+            </div>
+            <input
+              id="speed-slider"
+              type="range"
+              min="0.5"
+              max="2.0"
+              step="0.05"
+              value="1.0"
+              class="range-input"
+            />
+            <div class="range-scale mono">
+              <span>0.50x</span>
+              <span>1.00x</span>
+              <span>2.00x</span>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="control-group">
+            <label class="toggle-row" for="blend-toggle">
+              <input type="checkbox" id="blend-toggle" class="checkbox-input" />
+              <span class="field-label">Blend Secondary Voice</span>
+            </label>
+            <p class="field-hint">Interpolate two speaker embeddings to craft a hybrid timbre.</p>
+          </div>
+
+          <div id="blend-controls" class="blend-controls" hidden>
+            <div class="control-group">
+              <label for="secondary-voice-select" class="field-label">Secondary Voice</label>
+              <select id="secondary-voice-select" class="select-input"></select>
+            </div>
+
+            <div class="control-group">
+              <div class="label-row">
+                <label for="blend-slider" class="field-label">Blend Weight</label>
+                <span class="mono value-badge" id="blend-value">35%</span>
+              </div>
+              <input
+                id="blend-slider"
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value="35"
+                class="range-input"
+              />
+              <div class="range-scale mono">
+                <span>Primary</span>
+                <span>50/50</span>
+                <span>Secondary</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="model-footnote">
+            <div class="footnote-row">
+              <span class="muted-text">Architecture</span>
+              <span class="mono">Kokoro-82M ONNX</span>
+            </div>
+            <div class="footnote-row">
+              <span class="muted-text">Output Format</span>
+              <span class="mono">24 kHz / 16-bit WAV</span>
+            </div>
+            <div class="footnote-row">
+              <span class="muted-text">Execution</span>
+              <span class="mono">Local CPU Inference</span>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
