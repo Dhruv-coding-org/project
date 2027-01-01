@@ -297,26 +297,29 @@ def move_to_recycle_bin(
     if total == 0:
         return DeleteResult(deleted_paths=deleted, failed=failed, freed_bytes=freed)
 
+    def _send_batch(items: List[Tuple[str, int]]) -> None:
+        nonlocal freed
+        if not items:
+            return
+        try:
+            send2trash([it[0] for it in items])
+            deleted.extend(it[0] for it in items)
+            freed += sum(it[1] for it in items)
+        except Exception as exc:
+            if len(items) == 1:
+                failed.append((items[0][0], str(exc)))
+            else:
+                mid = len(items) // 2
+                _send_batch(items[:mid])
+                _send_batch(items[mid:])
+
     CHUNK_SIZE = 250
     for start in range(0, total, CHUNK_SIZE):
         chunk = valid_items[start : start + CHUNK_SIZE]
-        chunk_paths = [item[0] for item in chunk]
         if progress_cb:
             pct = int((start / total) * 100)
             progress_cb(f"Moving items to Recycle Bin ({start:,}/{total:,})...", pct)
-        try:
-            send2trash(chunk_paths)
-            deleted.extend(chunk_paths)
-            freed += sum(item[1] for item in chunk)
-        except Exception:
-            # Fallback to per-item within this chunk so locked files are skipped individually
-            for p, sz in chunk:
-                try:
-                    send2trash(p)
-                    deleted.append(p)
-                    freed += sz
-                except Exception as exc:
-                    failed.append((p, str(exc)))
+        _send_batch(chunk)
 
     if progress_cb:
         progress_cb(f"Moved {len(deleted):,} items to Recycle Bin.", 100)
