@@ -40,6 +40,23 @@ def test_move_to_recycle_bin_blocks_protected_path() -> None:
     assert "protected" in res.failed[0][1].lower()
 
 
+def test_batched_move_to_recycle_bin(tmp_path: Path) -> None:
+    files = []
+    for i in range(10):
+        f = tmp_path / f"dup_{i}.txt"
+        f.write_bytes(b"hello" * 100)
+        files.append(str(f))
+
+    progress_events = []
+    res = move_to_recycle_bin(files, progress_cb=lambda msg, pct: progress_events.append((msg, pct)))
+    assert len(res.deleted_paths) == 10
+    assert len(res.failed) == 0
+    assert res.freed_bytes == 5000
+    assert len(progress_events) >= 2
+    for f in files:
+        assert not os.path.exists(f)
+
+
 def test_duplicate_files_and_folders_keep_newest(tmp_path: Path) -> None:
     # Create two identical folders with identical files, plus one unique file and one empty folder
     dir_old = tmp_path / "backup_old"

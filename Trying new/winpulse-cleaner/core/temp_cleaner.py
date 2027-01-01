@@ -277,7 +277,7 @@ def clean_junk_categories(
                 pass
 
         if cat.paths:
-            res = move_to_recycle_bin(cat.paths)
+            res = move_to_recycle_bin(cat.paths, progress_cb=progress_cb)
             freed_total += res.freed_bytes
             deleted_total += len(res.deleted_paths)
             skipped_total += len(res.failed)

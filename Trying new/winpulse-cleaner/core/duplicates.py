@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .safety import (
+    DUPLICATE_SCAN_SKIP_DIRS,
     is_protected_file,
     is_protected_path,
     load_exclusions,
@@ -152,11 +153,15 @@ def scan_duplicates(
             if is_cancelled():
                 break
 
-            # Prune protected & excluded subdirectories in-place before descending
+            # Prune protected, AppData/dev-cache, & excluded subdirectories in-place before descending
             safe_subdirs: List[str] = []
             for d in dirnames:
                 full_d = os.path.join(dirpath, d)
-                if not os.path.islink(full_d) and not is_protected_path(full_d, excluded_paths, scan_root=root_path):
+                if (
+                    not os.path.islink(full_d)
+                    and d.lower() not in DUPLICATE_SCAN_SKIP_DIRS
+                    and not is_protected_path(full_d, excluded_paths, scan_root=root_path)
+                ):
                     safe_subdirs.append(d)
             dirnames[:] = safe_subdirs
 

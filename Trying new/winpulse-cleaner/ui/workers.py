@@ -56,6 +56,7 @@ class DuplicateScanWorker(QThread):
 
 
 class DeletePathsWorker(QThread):
+    progress = Signal(str, int)
     finished_delete = Signal(object)
 
     def __init__(self, paths: Sequence[str]) -> None:
@@ -63,7 +64,10 @@ class DeletePathsWorker(QThread):
         self.paths = list(paths)
 
     def run(self) -> None:
-        res: DeleteResult = move_to_recycle_bin(self.paths)
+        res: DeleteResult = move_to_recycle_bin(
+            self.paths,
+            progress_cb=lambda msg, pct: self.progress.emit(msg, pct),
+        )
         self.finished_delete.emit(res)
 
 

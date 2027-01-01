@@ -173,11 +173,11 @@ class WinPulseMainWindow(QMainWindow):
     def _update_admin_badge(self) -> None:
         if is_admin():
             self._admin_label.setText("Status: Administrator Mode\n(All deep features unlocked)")
-            self._admin_label.setStyleSheet("color: #34D399; font-size: 11px;")
+            self._admin_label.setStyleSheet("color: #1E6B45; font-size: 11px; font-weight: 600;")
             self._uac_btn.setVisible(False)
         else:
             self._admin_label.setText("Status: Standard User\n(Admin needed for VSS & Standby RAM)")
-            self._admin_label.setStyleSheet("color: #FBBF24; font-size: 11px;")
+            self._admin_label.setStyleSheet("color: #9A5B13; font-size: 11px; font-weight: 600;")
             self._uac_btn.setVisible(True)
 
     def _on_relaunch_admin(self) -> None:
@@ -511,11 +511,11 @@ class WinPulseMainWindow(QMainWindow):
 
                 if entry.is_original:
                     child.setText(1, "KEEP (Original)")
-                    child.setForeground(1, QColor("#34D399"))
+                    child.setForeground(1, QColor("#1E6B45"))
                     child.setCheckState(0, Qt.Unchecked)
                 else:
                     child.setText(1, "DUPLICATE")
-                    child.setForeground(1, QColor("#F87171"))
+                    child.setForeground(1, QColor("#A62B21"))
                     child.setCheckState(0, Qt.Checked)
 
                     if rendered_groups <= 200:
@@ -539,7 +539,7 @@ class WinPulseMainWindow(QMainWindow):
                 ch = QTreeWidgetItem(ep)
                 ch.setText(0, ef)
                 ch.setText(1, "EMPTY FOLDER")
-                ch.setForeground(1, QColor("#FBBF24"))
+                ch.setForeground(1, QColor("#9A5B13"))
                 ch.setText(2, "0 B")
                 ch.setCheckState(0, Qt.Checked)
                 ch.setData(0, Qt.UserRole, ef)
@@ -622,14 +622,25 @@ class WinPulseMainWindow(QMainWindow):
             return
 
         self._dup_delete_all_btn.setEnabled(False)
-        self._dup_banner.setText(f"Moving {len(paths_to_delete)} items to Recycle Bin...")
+        self._scan_dup_btn.setEnabled(False)
+        self._dup_progress.setVisible(True)
+        self._dup_progress.setValue(0)
+        self._dup_banner.setText(f"Moving {len(paths_to_delete):,} items to Recycle Bin...")
 
         worker = DeletePathsWorker(paths_to_delete)
+        worker.progress.connect(lambda msg, pct: (self._dup_banner.setText(msg), self._dup_progress.setValue(pct)))
         worker.finished_delete.connect(self._on_bulk_dup_deleted)
         self._workers.append(worker)
         worker.start()
 
     def _on_bulk_dup_deleted(self, res: DeleteResult) -> None:
+        self._scan_dup_btn.setEnabled(True)
+        self._dup_progress.setVisible(False)
+        self._all_dup_paths = []
+        self._dup_result = None
+        self._ov_del_dups_btn.setText("Delete All Duplicates (0 B)")
+        self._ov_del_dups_btn.setEnabled(False)
+        self._update_overview_ready_banner()
         log_activity(
             "delete_duplicates_bulk",
             "Duplicate Finder",
@@ -638,8 +649,8 @@ class WinPulseMainWindow(QMainWindow):
             details=f"{len(res.failed)} skipped",
         )
         self._dup_banner.setText(
-            f"Done! Moved {len(res.deleted_paths)} duplicate(s) to Recycle Bin "
-            f"(Freed {format_bytes(res.freed_bytes)}, {len(res.failed)} skipped). Re-scan to refresh."
+            f"Done! Moved {len(res.deleted_paths):,} duplicate(s) to Recycle Bin "
+            f"(Freed {format_bytes(res.freed_bytes)}, {len(res.failed)} skipped)."
         )
         self._dup_tree.clear()
         self._refresh_overview()
@@ -827,7 +838,7 @@ class WinPulseMainWindow(QMainWindow):
         for r, sh in enumerate(shadows):
             self._vss_table.setItem(r, 0, QTableWidgetItem(sh.install_date))
             pol = QTableWidgetItem("KEEP (Latest)" if sh.is_latest else "OLDER (Cleanable)")
-            pol.setForeground(QColor("#34D399" if sh.is_latest else "#FBBF24"))
+            pol.setForeground(QColor("#1E6B45" if sh.is_latest else "#9A5B13"))
             self._vss_table.setItem(r, 1, pol)
             self._vss_table.setItem(r, 2, QTableWidgetItem(sh.volume))
             self._vss_table.setItem(r, 3, QTableWidgetItem(sh.shadow_id))

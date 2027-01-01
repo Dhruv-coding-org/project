@@ -42,6 +42,10 @@ PROTECTED_DIR_NAMES: Set[str] = {
     "venv",
     "node_modules",
     "__pycache__",
+}
+
+# Extra directories skipped only during broad duplicate scans (managed by Temp Cleaner instead)
+DUPLICATE_SCAN_SKIP_DIRS: Set[str] = {
     "appdata",
     ".cargo",
     ".rustup",
@@ -265,12 +269,16 @@ def get_path_size(path: str | Path) -> int:
     return 0
 
 
-def move_to_recycle_bin(paths: Sequence[str | Path]) -> DeleteResult:
-    """Safely move files or folders to the Windows Recycle Bin. Never permanently deletes."""
+def move_to_recycle_bin(
+    paths: Sequence[str | Path],
+    progress_cb=None,
+) -> DeleteResult:
+    """Safely move files or folders to the Windows Recycle Bin in fast batches."""
     deleted: List[str] = []
     failed: List[Tuple[str, str]] = []
     freed = 0
 
+    valid_items: List[Tuple[str, int]] = []
     for raw in paths:
         p = os.path.normpath(str(raw))
         if not os.path.exists(p):
@@ -279,13 +287,39 @@ def move_to_recycle_bin(paths: Sequence[str | Path]) -> DeleteResult:
         if is_protected_path(p):
             failed.append((p, "Blocked: protected system path"))
             continue
-        size = get_path_size(p)
         try:
-            send2trash(p)
-            deleted.append(p)
-            freed += size
-        except Exception as exc:
-            failed.append((p, str(exc)))
+            sz = os.path.getsize(p) if os.path.isfile(p) else get_path_size(p)
+        except OSError:
+            sz = 0
+        valid_items.append((p, sz))
+
+    total = len(valid_items)
+    if total == 0:
+        return DeleteResult(deleted_paths=deleted, failed=failed, freed_bytes=freed)
+
+    CHUNK_SIZE = 250
+    for start in range(0, total, CHUNK_SIZE):
+        chunk = valid_items[start : start + CHUNK_SIZE]
+        chunk_paths = [item[0] for item in chunk]
+        if progress_cb:
+            pct = int((start / total) * 100)
+            progress_cb(f"Moving items to Recycle Bin ({start:,}/{total:,})...", pct)
+        try:
+            send2trash(chunk_paths)
+            deleted.extend(chunk_paths)
+            freed += sum(item[1] for item in chunk)
+        except Exception:
+            # Fallback to per-item within this chunk so locked files are skipped individually
+            for p, sz in chunk:
+                try:
+                    send2trash(p)
+                    deleted.append(p)
+                    freed += sz
+                except Exception as exc:
+                    failed.append((p, str(exc)))
+
+    if progress_cb:
+        progress_cb(f"Moved {len(deleted):,} items to Recycle Bin.", 100)
 
     return DeleteResult(deleted_paths=deleted, failed=failed, freed_bytes=freed)
 
