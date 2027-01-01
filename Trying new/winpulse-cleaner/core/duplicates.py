@@ -156,13 +156,13 @@ def scan_duplicates(
             safe_subdirs: List[str] = []
             for d in dirnames:
                 full_d = os.path.join(dirpath, d)
-                if not os.path.islink(full_d) and not is_protected_path(full_d, excluded_paths):
+                if not os.path.islink(full_d) and not is_protected_path(full_d, excluded_paths, scan_root=root_path):
                     safe_subdirs.append(d)
             dirnames[:] = safe_subdirs
 
             # Skip root itself from being treated as a removable folder
             is_drive_root = len(Path(dirpath).parts) <= 1
-            if not is_drive_root and not is_protected_path(dirpath, excluded_paths):
+            if not is_drive_root and not is_protected_path(dirpath, excluded_paths, scan_root=root_path):
                 scanned_dirs += 1
                 all_scanned_dirs.append(dirpath)
                 dir_subdirs[dirpath] = [os.path.join(dirpath, d) for d in safe_subdirs]
@@ -179,7 +179,7 @@ def scan_duplicates(
                     mtime = st.st_mtime
                     scanned_files += 1
 
-                    if not is_drive_root and not is_protected_path(dirpath, excluded_paths):
+                    if not is_drive_root and not is_protected_path(dirpath, excluded_paths, scan_root=root_path):
                         dir_files[dirpath].append((fname, fsize, mtime))
 
                     if fsize < min_file_size:
@@ -266,75 +266,56 @@ def scan_duplicates(
         if progress_cb:
             progress_cb("Analyzing duplicate & empty folders...", 92)
 
-        dir_sig: Dict[str, Tuple[str, int, float]] = {}  # dir -> (merkle_hash, total_size, max_mtime)
-        # Process deepest directories first
-        for dpath in sorted(all_scanned_dirs, key=lambda p: len(Path(p).parts), reverse=True):
-            if is_cancelled():
-                break
+        # Fast pre-filter: group directories by (file_count, total_direct_bytes, sorted_filenames_and_sizes)
+        # so we only compute SHA-256 hashes for directories that actually have structural twins!
+        dir_fast_sig: Dict[str, Tuple[int, int, Tuple[Tuple[str, int], ...]]] = {}
+        fast_buckets: Dict[Tuple[int, int, Tuple[Tuple[str, int], ...]], List[str]] = defaultdict(list)
+
+        for dpath in all_scanned_dirs:
             files_here = dir_files.get(dpath, [])
             subdirs_here = dir_subdirs.get(dpath, [])
-
             if not files_here and not subdirs_here:
                 if include_empty_folders:
                     empty_folders.append(dpath)
-                dir_sig[dpath] = ("EMPTY", 0, 0.0)
                 continue
-
-            # If any direct subdir was empty-only and has no files, check recursively
-            h = hashlib.sha256()
-            total_size = 0
-            max_mtime = 0.0
-            has_content = False
-
-            for fname, fsize, mtime in sorted(files_here, key=lambda x: x[0].lower()):
-                has_content = True
-                full_fp = os.path.join(dpath, fname)
-                fhash = file_hash_cache.get(full_fp)
-                if fhash is None:
-                    try:
-                        fhash = _full_sha256(full_fp) if fsize > 0 else "0"
-                    except OSError:
-                        fhash = "ERR"
-                h.update(f"F:{fname.lower()}:{fsize}:{fhash}\n".encode("utf-8", errors="replace"))
-                total_size += fsize
-                if mtime > max_mtime:
-                    max_mtime = mtime
-
-            for sub in sorted(subdirs_here, key=lambda p: os.path.basename(p).lower()):
-                sub_sig, sub_size, sub_mtime = dir_sig.get(sub, ("ERR", 0, 0.0))
-                if sub_sig != "EMPTY":
-                    has_content = True
-                h.update(f"D:{os.path.basename(sub).lower()}:{sub_sig}\n".encode("utf-8", errors="replace"))
-                total_size += sub_size
-                if sub_mtime > max_mtime:
-                    max_mtime = sub_mtime
-
-            if not has_content:
-                if include_empty_folders and not subdirs_here:
-                    empty_folders.append(dpath)
-                dir_sig[dpath] = ("EMPTY", 0, 0.0)
-            else:
-                dir_sig[dpath] = (h.hexdigest(), total_size, max_mtime)
+            if include_folders and files_here and not subdirs_here:
+                sig_tuple = tuple(sorted((fn.lower(), fs) for fn, fs, _ in files_here))
+                total_sz = sum(fs for _, fs, _ in files_here)
+                if total_sz > 0:
+                    key = (len(files_here), total_sz, sig_tuple)
+                    dir_fast_sig[dpath] = key
+                    fast_buckets[key].append(dpath)
 
         if include_folders:
             folder_buckets: Dict[Tuple[str, int], List[FileEntry]] = defaultdict(list)
-            for dpath, (sig, tsize, max_mt) in dir_sig.items():
-                if sig not in ("EMPTY", "ERR") and tsize > 0:
-                    folder_buckets[(sig, tsize)].append(
-                        FileEntry(path=dpath, size=tsize, mtime=max_mt, sha256=sig)
+            for key, candidate_dirs in fast_buckets.items():
+                if len(candidate_dirs) < 2 or is_cancelled():
+                    continue
+                _, total_sz, _ = key
+                for dpath in candidate_dirs:
+                    if is_cancelled():
+                        break
+                    h = hashlib.sha256()
+                    max_mtime = 0.0
+                    for fname, fsize, mtime in sorted(dir_files.get(dpath, []), key=lambda x: x[0].lower()):
+                        full_fp = os.path.join(dpath, fname)
+                        fhash = file_hash_cache.get(full_fp)
+                        if fhash is None:
+                            try:
+                                fhash = _full_sha256(full_fp) if fsize > 0 else "0"
+                                file_hash_cache[full_fp] = fhash
+                            except OSError:
+                                fhash = "ERR"
+                        h.update(f"F:{fname.lower()}:{fsize}:{fhash}\n".encode("utf-8", errors="replace"))
+                        if mtime > max_mtime:
+                            max_mtime = mtime
+                    sig = h.hexdigest()
+                    folder_buckets[(sig, total_sz)].append(
+                        FileEntry(path=dpath, size=total_sz, mtime=max_mtime, sha256=sig)
                     )
 
-            # Avoid reporting child folders if their parent folders are already identical duplicates
-            dup_folder_paths: Set[str] = {
-                e.path for entries in folder_buckets.values() if len(entries) > 1 for e in entries
-            }
             for (sig, tsize), entries in folder_buckets.items():
                 if len(entries) > 1:
-                    all_parents_also_dups = all(
-                        os.path.dirname(e.path) in dup_folder_paths for e in entries
-                    )
-                    if all_parents_also_dups:
-                        continue
                     ordered = _mark_original(entries, keep_rule)
                     folder_groups.append(
                         DuplicateGroup(

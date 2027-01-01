@@ -42,6 +42,12 @@ PROTECTED_DIR_NAMES: Set[str] = {
     "venv",
     "node_modules",
     "__pycache__",
+    "appdata",
+    ".cargo",
+    ".rustup",
+    ".nuget",
+    ".gradle",
+    ".m2",
 }
 
 # Protected relative subpaths under user profile (e.g. installed apps in AppData\Local\Programs)
@@ -165,7 +171,11 @@ def save_exclusions(paths: Sequence[str], extensions: Sequence[str]) -> None:
     EXCLUSIONS_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-def is_protected_path(path: str | Path, custom_excluded_paths: Iterable[str] = ()) -> bool:
+def is_protected_path(
+    path: str | Path,
+    custom_excluded_paths: Iterable[str] = (),
+    scan_root: str | Path | None = None,
+) -> bool:
     """Check whether a path falls inside an OS-critical or user-excluded directory."""
     norm = os.path.normcase(os.path.normpath(str(path)))
     parts = Path(norm).parts
@@ -174,15 +184,43 @@ def is_protected_path(path: str | Path, custom_excluded_paths: Iterable[str] = (
     if len(parts) <= 1:
         return True
 
-    # Check top-level or nested protected directory names
+    # Always block OS-critical system directories at any depth
+    os_critical = {
+        "windows",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "system volume information",
+        "$recycle.bin",
+        "$windows.~bt",
+        "$windows.~ws",
+        "recovery",
+        "boot",
+        "winsxs",
+    }
     for part in parts[1:]:
+        if part.lower() in os_critical:
+            return True
+
+    # Check relative parts below scan_root (so explicitly chosen folders like pytest tmp_path work)
+    check_parts = parts[1:]
+    if scan_root is not None:
+        root_norm = os.path.normcase(os.path.normpath(str(scan_root)))
+        if norm.startswith(root_norm + os.sep):
+            rel = norm[len(root_norm) + 1 :]
+            check_parts = Path(rel).parts
+        elif norm == root_norm:
+            check_parts = ()
+
+    for part in check_parts:
         if part.lower() in PROTECTED_DIR_NAMES:
             return True
 
-    # Check protected AppData subpaths
-    for sub in PROTECTED_SUBPATHS:
-        if sub in norm:
-            return True
+    # Check protected AppData subpaths only when not explicitly rooted inside them
+    if scan_root is None or not any(sub in os.path.normcase(os.path.normpath(str(scan_root))) for sub in PROTECTED_SUBPATHS):
+        for sub in PROTECTED_SUBPATHS:
+            if sub in norm:
+                return True
 
     # Check user custom exclusions
     for exc in custom_excluded_paths:

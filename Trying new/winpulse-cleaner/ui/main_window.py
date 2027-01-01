@@ -74,6 +74,7 @@ class WinPulseMainWindow(QMainWindow):
 
         # State
         self._dup_result: Optional[DuplicateScanResult] = None
+        self._all_dup_paths: List[str] = []
         self._junk_categories: List[JunkCategory] = []
         self._custom_scan_folders: List[str] = []
         self._workers: List[object] = []
@@ -88,6 +89,9 @@ class WinPulseMainWindow(QMainWindow):
         self._ram_timer.timeout.connect(self._update_ram_meters)
         self._ram_timer.start(2000)
         self._update_ram_meters()
+
+        # Auto-scan Temp, Shadow Copies & Duplicates right on startup so everything is 1 click away
+        QTimer.singleShot(250, self._run_startup_prescan)
 
     # ------------------------------------------------------------------ UI Shell
     def _build_ui(self) -> None:
@@ -220,27 +224,62 @@ class WinPulseMainWindow(QMainWindow):
         rc_lay.addWidget(self._ov_ram_detail)
         layout.addWidget(ram_card)
 
-        # Quick Action Buttons
-        actions_row = QHBoxLayout()
-        b_dup = QPushButton("Open Duplicate Finder")
-        b_dup.setObjectName("PrimaryBtn")
-        b_dup.clicked.connect(lambda: self._switch_page(1))
+        # Quick 1-Click Clean Ready Card
+        ready_card = QFrame()
+        ready_card.setObjectName("Card")
+        rd_lay = QVBoxLayout(ready_card)
+        rd_lay.setContentsMargins(16, 14, 16, 14)
+        rd_lay.setSpacing(10)
 
-        b_tmp = QPushButton("Scan Windows Temp & Caches")
-        b_tmp.setObjectName("PrimaryBtn")
-        b_tmp.clicked.connect(lambda: (self._switch_page(2), self._on_scan_junk()))
+        rd_title = QLabel("Ready to Clean — One Button Away")
+        rd_title.setStyleSheet("font-weight: 700; font-size: 15px;")
+        rd_lay.addWidget(rd_title)
+
+        self._ov_ready_status = QLabel("Auto-scanning drives, temp caches, and shadow copies...")
+        self._ov_ready_status.setObjectName("BannerInfo")
+        rd_lay.addWidget(self._ov_ready_status)
+
+        actions_row = QHBoxLayout()
+        self._ov_del_dups_btn = QPushButton("Delete All Duplicates (Scanning...)")
+        self._ov_del_dups_btn.setObjectName("DangerBtn")
+        self._ov_del_dups_btn.setEnabled(False)
+        self._ov_del_dups_btn.clicked.connect(lambda: (self._switch_page(1), self._on_delete_all_duplicates()))
+
+        self._ov_clean_temp_btn = QPushButton("Clean All Temp & Caches (Scanning...)")
+        self._ov_clean_temp_btn.setObjectName("DangerBtn")
+        self._ov_clean_temp_btn.setEnabled(False)
+        self._ov_clean_temp_btn.clicked.connect(lambda: (self._switch_page(2), self._on_clean_junk()))
+
+        self._ov_clean_vss_btn = QPushButton("Clean Older Shadow Copies")
+        self._ov_clean_vss_btn.setObjectName("SecondaryBtn")
+        self._ov_clean_vss_btn.clicked.connect(lambda: (self._switch_page(3), self._on_clean_shadows()))
 
         b_ram = QPushButton("Optimize RAM Now")
-        b_ram.setObjectName("SecondaryBtn")
+        b_ram.setObjectName("PrimaryBtn")
         b_ram.clicked.connect(lambda: (self._switch_page(4), self._on_optimize_ram()))
 
-        actions_row.addWidget(b_dup)
-        actions_row.addWidget(b_tmp)
+        actions_row.addWidget(self._ov_del_dups_btn)
+        actions_row.addWidget(self._ov_clean_temp_btn)
+        actions_row.addWidget(self._ov_clean_vss_btn)
         actions_row.addWidget(b_ram)
-        actions_row.addStretch()
-        layout.addLayout(actions_row)
+        rd_lay.addLayout(actions_row)
+        layout.addWidget(ready_card)
         layout.addStretch()
         return page
+
+    def _run_startup_prescan(self) -> None:
+        self._on_scan_junk()
+        self._refresh_shadow_copies()
+        self._on_scan_duplicates()
+
+    def _update_overview_ready_banner(self) -> None:
+        dup_bytes = self._dup_result.total_reclaimable_bytes if self._dup_result else 0
+        temp_bytes = sum(c.estimated_bytes for c in self._junk_categories if c.selected)
+        total = dup_bytes + temp_bytes
+        self._ov_ready_status.setText(
+            f"Total Space Ready to Free: {format_bytes(total)}  "
+            f"(Duplicates: {format_bytes(dup_bytes)} | Temp & Caches: {format_bytes(temp_bytes)})"
+        )
 
     def _refresh_overview(self) -> None:
         while self._drives_container.count():
@@ -432,15 +471,35 @@ class WinPulseMainWindow(QMainWindow):
         self._populate_duplicate_tree(res)
 
     def _populate_duplicate_tree(self, res: DuplicateScanResult) -> None:
+        self._dup_tree.setUpdatesEnabled(False)
         self._dup_tree.clear()
+        self._all_dup_paths = []
+
+        # Collect all duplicate paths for bulk deletion even if tree display is capped
+        for fg in res.file_groups:
+            for e in fg.entries:
+                if not e.is_original:
+                    self._all_dup_paths.append(e.path)
+        for dg in res.folder_groups:
+            for e in dg.entries:
+                if not e.is_original:
+                    self._all_dup_paths.append(e.path)
+        self._all_dup_paths.extend(res.empty_folders)
+
+        MAX_RENDERED_GROUPS = 400
+        rendered_groups = 0
 
         def add_group(group: DuplicateGroup, kind_label: str) -> None:
+            nonlocal rendered_groups
+            if rendered_groups >= MAX_RENDERED_GROUPS:
+                return
+            rendered_groups += 1
             parent = QTreeWidgetItem(self._dup_tree)
             base_name = os.path.basename(group.entries[0].path) or group.entries[0].path
             parent.setText(0, f"[{kind_label}] {base_name} ({len(group.entries)} copies)")
             parent.setText(1, f"{group.duplicate_count} duplicate(s)")
             parent.setText(2, format_bytes(group.reclaimable_bytes))
-            parent.setExpanded(True)
+            parent.setExpanded(rendered_groups <= 50)
 
             for entry in group.entries:
                 child = QTreeWidgetItem(parent)
@@ -459,10 +518,11 @@ class WinPulseMainWindow(QMainWindow):
                     child.setForeground(1, QColor("#F87171"))
                     child.setCheckState(0, Qt.Checked)
 
-                    btn = QPushButton("Delete")
-                    btn.setObjectName("RowDeleteBtn")
-                    btn.clicked.connect(lambda _=False, p=entry.path, item=child: self._on_delete_single_dup(p, item))
-                    self._dup_tree.setItemWidget(child, 4, btn)
+                    if rendered_groups <= 200:
+                        btn = QPushButton("Delete")
+                        btn.setObjectName("RowDeleteBtn")
+                        btn.clicked.connect(lambda _=False, p=entry.path, item=child: self._on_delete_single_dup(p, item))
+                        self._dup_tree.setItemWidget(child, 4, btn)
 
         for fg in res.file_groups:
             add_group(fg, "FILE")
@@ -475,7 +535,7 @@ class WinPulseMainWindow(QMainWindow):
             ep.setText(1, "Cleanable")
             ep.setText(2, "0 B")
             ep.setExpanded(False)
-            for ef in res.empty_folders:
+            for idx, ef in enumerate(res.empty_folders[:300]):
                 ch = QTreeWidgetItem(ep)
                 ch.setText(0, ef)
                 ch.setText(1, "EMPTY FOLDER")
@@ -483,10 +543,13 @@ class WinPulseMainWindow(QMainWindow):
                 ch.setText(2, "0 B")
                 ch.setCheckState(0, Qt.Checked)
                 ch.setData(0, Qt.UserRole, ef)
-                btn = QPushButton("Delete")
-                btn.setObjectName("RowDeleteBtn")
-                btn.clicked.connect(lambda _=False, p=ef, item=ch: self._on_delete_single_dup(p, item))
-                self._dup_tree.setItemWidget(ch, 4, btn)
+                if idx < 100:
+                    btn = QPushButton("Delete")
+                    btn.setObjectName("RowDeleteBtn")
+                    btn.clicked.connect(lambda _=False, p=ef, item=ch: self._on_delete_single_dup(p, item))
+                    self._dup_tree.setItemWidget(ch, 4, btn)
+
+        self._dup_tree.setUpdatesEnabled(True)
 
         total_dups = sum(g.duplicate_count for g in res.file_groups) + sum(
             g.duplicate_count for g in res.folder_groups
@@ -497,7 +560,11 @@ class WinPulseMainWindow(QMainWindow):
             f"Found {total_dups} duplicate(s) + {len(res.empty_folders)} empty folder(s) | "
             f"Reclaimable Space: {reclaim_str}"
         )
-        self._dup_delete_all_btn.setEnabled(total_dups > 0 or len(res.empty_folders) > 0)
+        has_items = total_dups > 0 or len(res.empty_folders) > 0
+        self._dup_delete_all_btn.setEnabled(has_items)
+        self._ov_del_dups_btn.setText(f"Delete All Duplicates ({reclaim_str})")
+        self._ov_del_dups_btn.setEnabled(has_items)
+        self._update_overview_ready_banner()
 
     def _on_delete_single_dup(self, path: str, tree_item: QTreeWidgetItem) -> None:
         res = move_to_recycle_bin([path])
@@ -518,15 +585,27 @@ class WinPulseMainWindow(QMainWindow):
             QMessageBox.warning(self, "Could Not Delete", f"Skipped {path}:\n{err}")
 
     def _on_delete_all_duplicates(self) -> None:
-        paths_to_delete: List[str] = []
+        checked_set: List[str] = []
+        unchecked_set: set[str] = set()
         for i in range(self._dup_tree.topLevelItemCount()):
             parent = self._dup_tree.topLevelItem(i)
             for j in range(parent.childCount()):
                 ch = parent.child(j)
+                p = ch.data(0, Qt.UserRole)
+                if not p:
+                    continue
                 if ch.checkState(0) == Qt.Checked:
-                    p = ch.data(0, Qt.UserRole)
-                    if p:
-                        paths_to_delete.append(p)
+                    checked_set.append(p)
+                else:
+                    unchecked_set.add(p)
+
+        # Include any non-rendered duplicate paths beyond MAX_RENDERED_GROUPS
+        seen = set(checked_set)
+        paths_to_delete = list(checked_set)
+        for p in self._all_dup_paths:
+            if p not in seen and p not in unchecked_set:
+                paths_to_delete.append(p)
+                seen.add(p)
 
         if not paths_to_delete:
             QMessageBox.information(self, "Nothing Checked", "No duplicate items are checked for deletion.")
@@ -642,6 +721,9 @@ class WinPulseMainWindow(QMainWindow):
 
         self._junk_banner.setText(f"Dry-Run Complete: {format_bytes(total_bytes)} of temporary & cache data found.")
         self._clean_junk_btn.setEnabled(total_bytes > 0)
+        self._ov_clean_temp_btn.setText(f"Clean Temp & Caches ({format_bytes(total_bytes)})")
+        self._ov_clean_temp_btn.setEnabled(total_bytes > 0)
+        self._update_overview_ready_banner()
 
     def _on_clean_junk(self) -> None:
         for row, cat in enumerate(self._junk_categories):

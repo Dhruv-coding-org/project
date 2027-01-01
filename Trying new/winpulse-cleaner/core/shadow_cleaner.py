@@ -81,6 +81,8 @@ def list_shadow_copies() -> Tuple[List[ShadowCopyInfo], List[ShadowStorageInfo],
     shadows.sort(key=lambda s: s.install_date, reverse=True)
     if shadows:
         shadows[0].is_latest = True
+    elif not is_admin() and not error_msg:
+        error_msg = "Standard User mode cannot read Windows Restore Points. Click 'Relaunch as Admin (UAC)' to inspect and clean Shadow Copies."
 
     # Query shadow storage allocation if elevated
     if is_admin():
