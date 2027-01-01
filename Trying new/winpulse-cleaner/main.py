@@ -15,6 +15,10 @@ def main() -> int:
     os.chdir(app_dir)
 
     try:
+        import ctypes
+        if os.name == "nt":
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WinPulse.Cleaner.Desktop.1")
+
         from PySide6.QtWidgets import QApplication
         from ui.main_window import WinPulseMainWindow
 
