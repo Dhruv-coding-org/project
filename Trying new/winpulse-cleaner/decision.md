@@ -1,0 +1,22 @@
+# WinPulse Cleaner — Architecture & Decision Log
+
+## Overview
+**WinPulse Cleaner** is a local Windows desktop utility built with **Python 3.13 + PySide6** for safely reclaiming disk storage and optimizing system memory without risking OS stability.
+
+## Key Capabilities & Architecture
+- **Core Engine (`./core/`)**:
+  - `./core/safety.py`: Enforces protected OS/program paths (`Windows`, `Program Files`, `ProgramData`, `WinSxS`, `AppData\Local\Programs`, `.sys`, `.dll`, etc.), manages user exclusions in `%LOCALAPPDATA%\WinPulseCleaner\exclusions.json`, performs all deletions safely via Windows Recycle Bin (`send2trash`), logs activity to `history.jsonl`, and provides UAC elevation (`ShellExecuteW` `runas`).
+  - `./core/duplicates.py`: 3-stage exact duplicate scanner (Size -> 64KB head/tail partial hash -> Full SHA-256) plus bottom-up Merkle-hash duplicate folder & empty folder detection. Defaults to keeping the **newest modified** copy as the original.
+  - `./core/temp_cleaner.py`: Dry-run scanner & safe cleaner for `%TEMP%`, `C:\Windows\Temp`, Browser Caches (Chrome, Edge, Brave, Firefox — caches only, preserving passwords/cookies), Windows Update `SoftwareDistribution\Download`, Delivery Optimization, WER/Minidump crash reports, Thumbnail/Icon caches, Developer/App caches (`pip`, `uv`, `npm`, VS Code, Discord, Spotify), and Windows Recycle Bin.
+  - `./core/shadow_cleaner.py`: Queries `Win32_ShadowCopy` & `vssadmin list shadowstorage` and safely removes older Volume Shadow Copies while strictly preserving the newest Restore Point.
+  - `./core/memory_cleaner.py`: Live RAM telemetry via `psutil`, process working-set trimming via `psapi.EmptyWorkingSet`, and Windows Standby Memory List purging via `NtSetSystemInformation` (`SeProfileSingleProcessPrivilege`).
+- **Desktop UI (`./ui/`)**:
+  - `./ui/main_window.py`, `./ui/workers.py`, `./ui/styles.py`: Non-blocking `QThread` workers, Dry-Run space previews, per-item **Delete** buttons on every duplicate copy, bulk **Delete All Checked Duplicates (Keep Originals)** action, and live RAM monitoring.
+- **Local Installation (`./install_app.py`)**:
+  - Generates `./assets/winpulse.ico`, `./WinPulseCleaner.bat`, and installs Desktop & Start Menu `.lnk` shortcuts launching silently via `pythonw.exe`.
+
+## Change History / Decision Log
+
+| Date | Change | Rationale |
+| :--- | :--- | :--- |
+| 2027-01-01 | Initial build & local installation of WinPulse Cleaner (`PySide6`, `send2trash`, `psutil`) | Built per user specification: exact SHA-256 file & folder duplicate detection keeping newest copy intact, Recycle Bin-first safe deletion, Windows temp/browser/update/dev cache cleaning, VSS shadow copy trimming keeping latest restore point, live RAM & standby memory optimization, and Desktop/Start Menu installation. |
