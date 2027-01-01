@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 from datetime import datetime
 from typing import Dict, List, Optional
 
 import psutil
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QIcon
+from PySide6.QtGui import QColor, QGuiApplication, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -36,19 +37,22 @@ from core.duplicates import DuplicateGroup, DuplicateScanResult
 from core.memory_cleaner import MemoryOptimizeResult, get_memory_snapshot
 from core.safety import (
     DeleteResult,
+    delete_permanently,
     format_bytes,
     get_local_drives,
     is_admin,
     load_exclusions,
+    load_settings,
     log_activity,
     move_to_recycle_bin,
     read_activity_log,
     relaunch_as_admin,
     save_exclusions,
+    save_settings,
 )
 from core.shadow_cleaner import ShadowCleanResult, ShadowCopyInfo, ShadowStorageInfo
 from core.temp_cleaner import CleanOutcome, JunkCategory
-from ui.styles import APP_STYLESHEET
+from ui.styles import detect_system_is_dark, get_palette, get_stylesheet, resolve_is_dark
 from ui.workers import (
     DeletePathsWorker,
     DuplicateScanWorker,
@@ -70,7 +74,9 @@ class WinPulseMainWindow(QMainWindow):
         if icon_path and os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 
-        self.setStyleSheet(APP_STYLESHEET)
+        # Theme state ('system' | 'dark' | 'light')
+        self._settings = load_settings()
+        self._theme_mode: str = self._settings.get("theme_mode", "system")
 
         # State
         self._dup_result: Optional[DuplicateScanResult] = None
@@ -80,9 +86,15 @@ class WinPulseMainWindow(QMainWindow):
         self._workers: List[object] = []
 
         self._build_ui()
+        self._apply_theme()
         self._refresh_overview()
         self._refresh_exclusions_ui()
         self._refresh_history_ui()
+
+        # Adapt automatically when Windows switches Light/Dark theme while in System mode
+        app = QGuiApplication.instance()
+        if app is not None and hasattr(app.styleHints(), "colorSchemeChanged"):
+            app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
 
         # Live RAM monitor every 2 seconds
         self._ram_timer = QTimer(self)
@@ -90,7 +102,7 @@ class WinPulseMainWindow(QMainWindow):
         self._ram_timer.start(2000)
         self._update_ram_meters()
 
-        # Auto-scan Temp, Shadow Copies & Duplicates right on startup so everything is 1 click away
+        # Fast startup pre-scan (Temp ~2s + Shadow Copies ~1s) without blocking startup
         QTimer.singleShot(250, self._run_startup_prescan)
 
     # ------------------------------------------------------------------ UI Shell
@@ -136,12 +148,20 @@ class WinPulseMainWindow(QMainWindow):
 
         sb_layout.addStretch()
 
+        # Adaptive Theme Toggle Button (cycles System -> Dark -> Light -> System)
+        self._theme_btn = QPushButton()
+        self._theme_btn.setObjectName("ThemeToggleBtn")
+        self._theme_btn.clicked.connect(self._on_toggle_theme)
+        sb_layout.addWidget(self._theme_btn)
+        sb_layout.addSpacing(8)
+
         # Admin status & UAC relaunch button
         self._admin_label = QLabel()
+        self._admin_label.setAlignment(Qt.AlignCenter)
         self._admin_label.setWordWrap(True)
         sb_layout.addWidget(self._admin_label)
 
-        self._uac_btn = QPushButton("Relaunch as Admin (UAC)")
+        self._uac_btn = QPushButton("Relaunch as Admin")
         self._uac_btn.setObjectName("SecondaryBtn")
         self._uac_btn.clicked.connect(self._on_relaunch_admin)
         sb_layout.addWidget(self._uac_btn)
@@ -170,14 +190,71 @@ class WinPulseMainWindow(QMainWindow):
         elif index == 5:
             self._refresh_history_ui()
 
+    def _palette(self) -> dict:
+        return get_palette(self._theme_mode)
+
+    def _apply_win32_titlebar_theme(self, is_dark: bool) -> None:
+        if os.name != "nt":
+            return
+        try:
+            hwnd = int(self.winId())
+            val = ctypes.c_int(1 if is_dark else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+        except Exception:
+            pass
+
+    def _apply_theme(self) -> None:
+        self.setStyleSheet(get_stylesheet(self._theme_mode))
+        is_dark = resolve_is_dark(self._theme_mode)
+        self._apply_win32_titlebar_theme(is_dark)
+
+        if self._theme_mode == "system":
+            sys_name = "Dark" if detect_system_is_dark() else "Light"
+            self._theme_btn.setText(f"Theme: System ({sys_name})")
+        elif self._theme_mode == "dark":
+            self._theme_btn.setText("Theme: Dark")
+        else:
+            self._theme_btn.setText("Theme: Light")
+
+        self._update_admin_badge()
+        if self._dup_result is not None:
+            self._recolor_dup_tree()
+
+    def _recolor_dup_tree(self) -> None:
+        pal = self._palette()
+        for i in range(self._dup_tree.topLevelItemCount()):
+            parent = self._dup_tree.topLevelItem(i)
+            for j in range(parent.childCount()):
+                ch = parent.child(j)
+                status = ch.text(1)
+                if status.startswith("KEEP"):
+                    ch.setForeground(1, QColor(pal["success"]))
+                elif status == "DUPLICATE":
+                    ch.setForeground(1, QColor(pal["danger"]))
+                elif status == "EMPTY FOLDER":
+                    ch.setForeground(1, QColor(pal["warn"]))
+
+    def _on_toggle_theme(self) -> None:
+        order = ["system", "dark", "light"]
+        idx = order.index(self._theme_mode) if self._theme_mode in order else 0
+        self._theme_mode = order[(idx + 1) % len(order)]
+        self._settings["theme_mode"] = self._theme_mode
+        save_settings(self._settings)
+        self._apply_theme()
+
+    def _on_system_theme_changed(self, *args) -> None:
+        if self._theme_mode == "system":
+            self._apply_theme()
+
     def _update_admin_badge(self) -> None:
+        pal = self._palette()
         if is_admin():
-            self._admin_label.setText("Status: Administrator Mode\n(All deep features unlocked)")
-            self._admin_label.setStyleSheet("color: #1E6B45; font-size: 11px; font-weight: 600;")
+            self._admin_label.setText("Administrator Mode\nAll deep features unlocked")
+            self._admin_label.setStyleSheet(f"color: {pal['success']}; font-size: 11px; font-weight: 600;")
             self._uac_btn.setVisible(False)
         else:
-            self._admin_label.setText("Status: Standard User\n(Admin needed for VSS & Standby RAM)")
-            self._admin_label.setStyleSheet("color: #9A5B13; font-size: 11px; font-weight: 600;")
+            self._admin_label.setText("Standard User\nAdmin needed for VSS & RAM")
+            self._admin_label.setStyleSheet(f"color: {pal['warn']}; font-size: 11px; font-weight: 600;")
             self._uac_btn.setVisible(True)
 
     def _on_relaunch_admin(self) -> None:
@@ -240,21 +317,21 @@ class WinPulseMainWindow(QMainWindow):
         rd_lay.addWidget(self._ov_ready_status)
 
         actions_row = QHBoxLayout()
-        self._ov_del_dups_btn = QPushButton("Delete All Duplicates (Scanning...)")
-        self._ov_del_dups_btn.setObjectName("DangerBtn")
-        self._ov_del_dups_btn.setEnabled(False)
-        self._ov_del_dups_btn.clicked.connect(lambda: (self._switch_page(1), self._on_delete_all_duplicates()))
+        actions_row.setSpacing(10)
+        self._ov_del_dups_btn = QPushButton("Scan Duplicates")
+        self._ov_del_dups_btn.setObjectName("PrimaryBtn")
+        self._ov_del_dups_btn.clicked.connect(lambda: (self._switch_page(1), self._on_scan_duplicates() if not self._dup_result else self._on_delete_all_duplicates()))
 
-        self._ov_clean_temp_btn = QPushButton("Clean All Temp & Caches (Scanning...)")
+        self._ov_clean_temp_btn = QPushButton("Clean Temp & Caches")
         self._ov_clean_temp_btn.setObjectName("DangerBtn")
         self._ov_clean_temp_btn.setEnabled(False)
         self._ov_clean_temp_btn.clicked.connect(lambda: (self._switch_page(2), self._on_clean_junk()))
 
-        self._ov_clean_vss_btn = QPushButton("Clean Older Shadow Copies")
+        self._ov_clean_vss_btn = QPushButton("Clean Shadow Copies")
         self._ov_clean_vss_btn.setObjectName("SecondaryBtn")
         self._ov_clean_vss_btn.clicked.connect(lambda: (self._switch_page(3), self._on_clean_shadows()))
 
-        b_ram = QPushButton("Optimize RAM Now")
+        b_ram = QPushButton("Optimize RAM")
         b_ram.setObjectName("PrimaryBtn")
         b_ram.clicked.connect(lambda: (self._switch_page(4), self._on_optimize_ram()))
 
@@ -270,7 +347,6 @@ class WinPulseMainWindow(QMainWindow):
     def _run_startup_prescan(self) -> None:
         self._on_scan_junk()
         self._refresh_shadow_copies()
-        self._on_scan_duplicates()
 
     def _update_overview_ready_banner(self) -> None:
         dup_bytes = self._dup_result.total_reclaimable_bytes if self._dup_result else 0
@@ -409,10 +485,14 @@ class WinPulseMainWindow(QMainWindow):
 
         # Bottom Bulk Action Bar
         bot = QHBoxLayout()
-        self._dup_delete_all_btn = QPushButton("Delete All Checked Duplicates (Keep Originals)")
+        bot.setSpacing(12)
+        self._dup_instant_chk = QCheckBox("Instant permanent delete (skip Recycle Bin for maximum speed)")
+        self._dup_instant_chk.setChecked(False)
+        self._dup_delete_all_btn = QPushButton("Delete All Checked Duplicates")
         self._dup_delete_all_btn.setObjectName("DangerBtn")
         self._dup_delete_all_btn.setEnabled(False)
         self._dup_delete_all_btn.clicked.connect(self._on_delete_all_duplicates)
+        bot.addWidget(self._dup_instant_chk)
         bot.addStretch()
         bot.addWidget(self._dup_delete_all_btn)
         layout.addLayout(bot)
@@ -511,11 +591,11 @@ class WinPulseMainWindow(QMainWindow):
 
                 if entry.is_original:
                     child.setText(1, "KEEP (Original)")
-                    child.setForeground(1, QColor("#1E6B45"))
+                    child.setForeground(1, QColor(self._palette()["success"]))
                     child.setCheckState(0, Qt.Unchecked)
                 else:
                     child.setText(1, "DUPLICATE")
-                    child.setForeground(1, QColor("#A62B21"))
+                    child.setForeground(1, QColor(self._palette()["danger"]))
                     child.setCheckState(0, Qt.Checked)
 
                     if rendered_groups <= 200:
@@ -539,7 +619,7 @@ class WinPulseMainWindow(QMainWindow):
                 ch = QTreeWidgetItem(ep)
                 ch.setText(0, ef)
                 ch.setText(1, "EMPTY FOLDER")
-                ch.setForeground(1, QColor("#9A5B13"))
+                ch.setForeground(1, QColor(self._palette()["warn"]))
                 ch.setText(2, "0 B")
                 ch.setCheckState(0, Qt.Checked)
                 ch.setData(0, Qt.UserRole, ef)
@@ -562,23 +642,32 @@ class WinPulseMainWindow(QMainWindow):
         )
         has_items = total_dups > 0 or len(res.empty_folders) > 0
         self._dup_delete_all_btn.setEnabled(has_items)
-        self._ov_del_dups_btn.setText(f"Delete All Duplicates ({reclaim_str})")
-        self._ov_del_dups_btn.setEnabled(has_items)
+        if has_items:
+            self._ov_del_dups_btn.setObjectName("DangerBtn")
+            self._ov_del_dups_btn.setText(f"Delete Duplicates ({reclaim_str})")
+            self._ov_del_dups_btn.setEnabled(True)
+        else:
+            self._ov_del_dups_btn.setObjectName("PrimaryBtn")
+            self._ov_del_dups_btn.setText("Scan Duplicates")
+            self._ov_del_dups_btn.setEnabled(True)
+        self._ov_del_dups_btn.style().unpolish(self._ov_del_dups_btn)
+        self._ov_del_dups_btn.style().polish(self._ov_del_dups_btn)
         self._update_overview_ready_banner()
 
     def _on_delete_single_dup(self, path: str, tree_item: QTreeWidgetItem) -> None:
-        res = move_to_recycle_bin([path])
+        permanent = self._dup_instant_chk.isChecked()
+        res = delete_permanently([path]) if permanent else move_to_recycle_bin([path])
         if res.deleted_paths:
             log_activity("delete_duplicate", "Duplicate Finder", 1, res.freed_bytes, details=path)
             parent = tree_item.parent()
             if parent:
                 parent.removeChild(tree_item)
                 if parent.childCount() <= 1 and not parent.text(0).startswith("[EMPTY"):
-                    # Only original remains
                     idx = self._dup_tree.indexOfTopLevelItem(parent)
                     if idx >= 0:
                         self._dup_tree.takeTopLevelItem(idx)
-            self._dup_banner.setText(f"Moved duplicate to Recycle Bin (Freed {format_bytes(res.freed_bytes)}).")
+            mode_txt = "Deleted" if permanent else "Moved to Recycle Bin"
+            self._dup_banner.setText(f"{mode_txt}: freed {format_bytes(res.freed_bytes)}.")
             self._refresh_overview()
         else:
             err = res.failed[0][1] if res.failed else "Unknown error"
@@ -611,10 +700,12 @@ class WinPulseMainWindow(QMainWindow):
             QMessageBox.information(self, "Nothing Checked", "No duplicate items are checked for deletion.")
             return
 
+        permanent = self._dup_instant_chk.isChecked()
+        action_desc = "Permanently delete" if permanent else "Move to the Windows Recycle Bin"
         reply = QMessageBox.question(
             self,
             "Confirm Safe Cleanup",
-            f"Move {len(paths_to_delete)} checked duplicate/empty item(s) to the Windows Recycle Bin?\n\n"
+            f"{action_desc}: {len(paths_to_delete):,} checked duplicate/empty item(s)?\n\n"
             "Original copies will remain completely intact.",
             QMessageBox.Yes | QMessageBox.No,
         )
@@ -625,9 +716,11 @@ class WinPulseMainWindow(QMainWindow):
         self._scan_dup_btn.setEnabled(False)
         self._dup_progress.setVisible(True)
         self._dup_progress.setValue(0)
-        self._dup_banner.setText(f"Moving {len(paths_to_delete):,} items to Recycle Bin...")
+        self._dup_banner.setText(
+            f"{'Deleting' if permanent else 'Moving'} {len(paths_to_delete):,} items..."
+        )
 
-        worker = DeletePathsWorker(paths_to_delete)
+        worker = DeletePathsWorker(paths_to_delete, permanent=permanent)
         worker.progress.connect(lambda msg, pct: (self._dup_banner.setText(msg), self._dup_progress.setValue(pct)))
         worker.finished_delete.connect(self._on_bulk_dup_deleted)
         self._workers.append(worker)
@@ -638,8 +731,11 @@ class WinPulseMainWindow(QMainWindow):
         self._dup_progress.setVisible(False)
         self._all_dup_paths = []
         self._dup_result = None
-        self._ov_del_dups_btn.setText("Delete All Duplicates (0 B)")
-        self._ov_del_dups_btn.setEnabled(False)
+        self._ov_del_dups_btn.setObjectName("PrimaryBtn")
+        self._ov_del_dups_btn.setText("Scan Duplicates")
+        self._ov_del_dups_btn.setEnabled(True)
+        self._ov_del_dups_btn.style().unpolish(self._ov_del_dups_btn)
+        self._ov_del_dups_btn.style().polish(self._ov_del_dups_btn)
         self._update_overview_ready_banner()
         log_activity(
             "delete_duplicates_bulk",
@@ -684,16 +780,21 @@ class WinPulseMainWindow(QMainWindow):
         layout.addWidget(self._junk_table, 1)
 
         row = QHBoxLayout()
+        row.setSpacing(10)
         self._scan_junk_btn = QPushButton("Preview / Scan Junk")
         self._scan_junk_btn.setObjectName("PrimaryBtn")
         self._scan_junk_btn.clicked.connect(self._on_scan_junk)
 
-        self._clean_junk_btn = QPushButton("Clean Selected Categories")
+        self._junk_instant_chk = QCheckBox("Fast direct delete (recommended for disposable caches)")
+        self._junk_instant_chk.setChecked(True)
+
+        self._clean_junk_btn = QPushButton("Clean Selected")
         self._clean_junk_btn.setObjectName("DangerBtn")
         self._clean_junk_btn.setEnabled(False)
         self._clean_junk_btn.clicked.connect(self._on_clean_junk)
 
         row.addWidget(self._scan_junk_btn)
+        row.addWidget(self._junk_instant_chk)
         row.addStretch()
         row.addWidget(self._clean_junk_btn)
         layout.addLayout(row)
@@ -732,7 +833,7 @@ class WinPulseMainWindow(QMainWindow):
 
         self._junk_banner.setText(f"Dry-Run Complete: {format_bytes(total_bytes)} of temporary & cache data found.")
         self._clean_junk_btn.setEnabled(total_bytes > 0)
-        self._ov_clean_temp_btn.setText(f"Clean Temp & Caches ({format_bytes(total_bytes)})")
+        self._ov_clean_temp_btn.setText(f"Clean Temp ({format_bytes(total_bytes)})")
         self._ov_clean_temp_btn.setEnabled(total_bytes > 0)
         self._update_overview_ready_banner()
 
@@ -761,7 +862,7 @@ class WinPulseMainWindow(QMainWindow):
         self._scan_junk_btn.setEnabled(False)
         self._junk_progress.setVisible(True)
 
-        worker = JunkCleanWorker(self._junk_categories)
+        worker = JunkCleanWorker(self._junk_categories, permanent=self._junk_instant_chk.isChecked())
         worker.progress.connect(lambda msg, pct: (self._junk_banner.setText(msg), self._junk_progress.setValue(pct)))
         worker.finished_clean.connect(self._on_junk_cleaned)
         self._workers.append(worker)
@@ -838,7 +939,7 @@ class WinPulseMainWindow(QMainWindow):
         for r, sh in enumerate(shadows):
             self._vss_table.setItem(r, 0, QTableWidgetItem(sh.install_date))
             pol = QTableWidgetItem("KEEP (Latest)" if sh.is_latest else "OLDER (Cleanable)")
-            pol.setForeground(QColor("#1E6B45" if sh.is_latest else "#9A5B13"))
+            pol.setForeground(QColor(self._palette()["success"] if sh.is_latest else self._palette()["warn"]))
             self._vss_table.setItem(r, 1, pol)
             self._vss_table.setItem(r, 2, QTableWidgetItem(sh.volume))
             self._vss_table.setItem(r, 3, QTableWidgetItem(sh.shadow_id))

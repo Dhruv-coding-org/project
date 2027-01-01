@@ -8,7 +8,7 @@ from PySide6.QtCore import QThread, Signal
 
 from core.duplicates import DuplicateScanResult, scan_duplicates
 from core.memory_cleaner import MemoryOptimizeResult, optimize_memory
-from core.safety import DeleteResult, move_to_recycle_bin
+from core.safety import DeleteResult, delete_permanently, move_to_recycle_bin
 from core.shadow_cleaner import (
     ShadowCleanResult,
     clean_older_shadow_copies_keep_latest,
@@ -59,12 +59,14 @@ class DeletePathsWorker(QThread):
     progress = Signal(str, int)
     finished_delete = Signal(object)
 
-    def __init__(self, paths: Sequence[str]) -> None:
+    def __init__(self, paths: Sequence[str], permanent: bool = False) -> None:
         super().__init__()
         self.paths = list(paths)
+        self.permanent = permanent
 
     def run(self) -> None:
-        res: DeleteResult = move_to_recycle_bin(
+        fn = delete_permanently if self.permanent else move_to_recycle_bin
+        res: DeleteResult = fn(
             self.paths,
             progress_cb=lambda msg, pct: self.progress.emit(msg, pct),
         )
@@ -86,14 +88,16 @@ class JunkCleanWorker(QThread):
     progress = Signal(str, int)
     finished_clean = Signal(object)
 
-    def __init__(self, categories: Sequence[JunkCategory]) -> None:
+    def __init__(self, categories: Sequence[JunkCategory], permanent: bool = True) -> None:
         super().__init__()
         self.categories = list(categories)
+        self.permanent = permanent
 
     def run(self) -> None:
         out: CleanOutcome = clean_junk_categories(
             self.categories,
             progress_cb=lambda msg, pct: self.progress.emit(msg, pct),
+            permanent=self.permanent,
         )
         self.finished_clean.emit(out)
 

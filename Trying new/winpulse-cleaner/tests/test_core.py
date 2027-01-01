@@ -10,7 +10,13 @@ import pytest
 
 from core.duplicates import scan_duplicates
 from core.memory_cleaner import get_memory_snapshot
-from core.safety import format_bytes, is_protected_file, is_protected_path, move_to_recycle_bin
+from core.safety import (
+    delete_permanently,
+    format_bytes,
+    is_protected_file,
+    is_protected_path,
+    move_to_recycle_bin,
+)
 from core.shadow_cleaner import list_shadow_copies
 from core.temp_cleaner import scan_junk_categories
 
@@ -117,6 +123,26 @@ def test_junk_scan_and_memory_and_shadow_list() -> None:
     assert isinstance(storage, list)
 
 
+def test_delete_permanently_and_themes(tmp_path: Path) -> None:
+    # Fast permanent delete removes files and blocks protected paths
+    f1 = tmp_path / "cache_a.tmp"
+    f1.write_bytes(b"abc" * 50)
+    res = delete_permanently([str(f1), r"C:\Windows\System32\notepad.exe"])
+    assert str(f1) in res.deleted_paths
+    assert not f1.exists()
+    assert len(res.failed) == 1
+    assert "protected" in res.failed[0][1].lower()
+
+    # Verify Light & Dark stylesheets have centered curved buttons
+    from ui.styles import get_stylesheet
+    light_css = get_stylesheet("light")
+    dark_css = get_stylesheet("dark")
+    assert "#F9F8F5" in light_css
+    assert "#141413" in dark_css
+    assert "text-align: center;" in light_css
+    assert "border-radius: 18px;" in dark_css
+
+
 def test_gui_offscreen_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -125,4 +151,12 @@ def test_gui_offscreen_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
     app = QApplication.instance() or QApplication([])
     win = WinPulseMainWindow()
     assert "WinPulse Cleaner" in win.windowTitle()
+    # Test theme toggle cycles cleanly without error
+    initial = win._theme_mode
+    win._on_toggle_theme()
+    assert win._theme_mode != initial
+    # Restore initial theme mode
+    win._theme_mode = initial
+    from core.safety import save_settings
+    save_settings({**win._settings, "theme_mode": initial})
     win.close()

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from .safety import get_path_size, is_admin, log_activity, move_to_recycle_bin
+from .safety import delete_permanently, get_path_size, is_admin, log_activity, move_to_recycle_bin
 
 
 class SHQUERYRBINFO(ctypes.Structure):
@@ -235,8 +235,9 @@ def scan_junk_categories(progress_cb: Optional[Callable[[str, int], None]] = Non
 def clean_junk_categories(
     categories: Sequence[JunkCategory],
     progress_cb: Optional[Callable[[str, int], None]] = None,
+    permanent: bool = True,
 ) -> CleanOutcome:
-    """Safely clean selected junk categories by moving files to Recycle Bin (or emptying Recycle Bin if selected)."""
+    """Safely clean selected junk categories. Defaults to fast direct delete for disposable caches."""
     freed_total = 0
     deleted_total = 0
     skipped_total = 0
@@ -277,7 +278,10 @@ def clean_junk_categories(
                 pass
 
         if cat.paths:
-            res = move_to_recycle_bin(cat.paths, progress_cb=progress_cb)
+            if permanent:
+                res = delete_permanently(cat.paths, progress_cb=progress_cb)
+            else:
+                res = move_to_recycle_bin(cat.paths, progress_cb=progress_cb)
             freed_total += res.freed_bytes
             deleted_total += len(res.deleted_paths)
             skipped_total += len(res.failed)
